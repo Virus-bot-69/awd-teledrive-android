@@ -65,8 +65,10 @@ import com.awd.teledrive.ui.screens.settings.BackupSettingsScreen
 import com.awd.teledrive.ui.screens.settings.CacheDetailsScreen
 import com.awd.teledrive.ui.screens.settings.CloudAnalysisScreen
 import com.awd.teledrive.ui.screens.settings.SettingsScreen
+import com.awd.teledrive.ui.screens.settings.TrashScreen
 import com.awd.teledrive.ui.screens.starred.StarredScreen
 import com.awd.teledrive.ui.screens.transfers.TransfersScreen
+import com.awd.teledrive.ui.theme.ThemeViewModel
 import java.net.URLDecoder
 import java.net.URLEncoder
 
@@ -84,6 +86,7 @@ sealed class Screen(val route: String, val icon: ImageVector? = null, val labelR
     object Settings : Screen("settings", Icons.Default.Settings, R.string.settings)
     object About : Screen("about")
     object CacheDetails : Screen("cache_details")
+    object Trash : Screen("trash")
     object CloudAnalysis : Screen("cloud_analysis")
     object Logs : Screen("logs")
     object BackupSettings : Screen("backup_settings")
@@ -110,6 +113,7 @@ fun NavGraph(navController: NavHostController) {
     val currentRoute = navBackStackEntry?.destination?.route
     
     val securityViewModel: SecurityViewModel = hiltViewModel()
+    val themeViewModel: ThemeViewModel = hiltViewModel()
     val loginViewModel: com.awd.teledrive.ui.screens.auth.LoginViewModel = hiltViewModel()
     val settingsViewModel: com.awd.teledrive.ui.screens.settings.SettingsViewModel = hiltViewModel()
     
@@ -136,8 +140,9 @@ fun NavGraph(navController: NavHostController) {
         if (currentRoute != null &&
             loginUiState !is com.awd.teledrive.ui.screens.auth.LoginUiState.Success &&
             loginUiState !is com.awd.teledrive.ui.screens.auth.LoginUiState.Loading &&
-            currentRoute != Screen.Login.route && 
-            currentRoute != Screen.Security.route) {
+            currentRoute != Screen.Login.route &&
+            currentRoute != Screen.Security.route &&
+            currentRoute != Screen.Accounts.route) {
             
             navController.navigate(Screen.Login.route) {
                 popUpTo(0) { inclusive = true }
@@ -250,6 +255,7 @@ fun NavGraph(navController: NavHostController) {
         ) {
             composable(Screen.Security.route) {
                 MasterPasswordScreen(
+                    viewModel = securityViewModel,
                     onSuccess = {
                         navController.navigate(Screen.Home.route) {
                             popUpTo(Screen.Security.route) { inclusive = true }
@@ -263,6 +269,9 @@ fun NavGraph(navController: NavHostController) {
                         navController.navigate(Screen.Home.route) {
                             popUpTo(Screen.Login.route) { inclusive = true }
                         }
+                    },
+                    onBackToAccounts = {
+                        navController.navigate(Screen.Accounts.route) { launchSingleTop = true }
                     }
                 )
             }
@@ -313,10 +322,13 @@ fun NavGraph(navController: NavHostController) {
                 SettingsScreen(
                     onBack = { navController.popBackStack() },
                     onNavigateToBackupFolders = { navController.navigate(Screen.BackupSettings.route) },
+                    onNavigateToTrash = { navController.navigate(Screen.Trash.route) },
                     onNavigateToLogs = { navController.navigate(Screen.Logs.route) },
                     onNavigateToCacheDetails = { navController.navigate(Screen.CacheDetails.route) },
                     onNavigateToCloudAnalysis = { navController.navigate(Screen.CloudAnalysis.route) },
-                    onNavigateToAbout = { navController.navigate(Screen.About.route) }
+                    onNavigateToAbout = { navController.navigate(Screen.About.route) },
+                    themeViewModel = themeViewModel,
+                    securityViewModel = securityViewModel
                 )
             }
             composable(Screen.About.route) {
@@ -324,6 +336,9 @@ fun NavGraph(navController: NavHostController) {
             }
             composable(Screen.CacheDetails.route) {
                 CacheDetailsScreen(onBack = { navController.popBackStack() })
+            }
+            composable(Screen.Trash.route) {
+                TrashScreen(onBack = { navController.popBackStack() })
             }
             composable(Screen.CloudAnalysis.route) {
                 CloudAnalysisScreen(onBack = { navController.popBackStack() })

@@ -159,7 +159,7 @@ class SecureStorageViewModel @Inject constructor(
 
     fun deleteItems(items: List<DriveItem>) {
         viewModelScope.launch {
-            driveRepository.permanentlyDeleteItems(items)
+            driveRepository.moveItemsToTrash(items)
         }
     }
 

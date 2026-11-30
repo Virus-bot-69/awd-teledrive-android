@@ -201,7 +201,7 @@ fun PreviewPager(
                 TextButton(onClick = {
                     onDeleteItem(currentFile)
                     showDeleteConfirm = false
-                }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
+                }) { Text(stringResource(R.string.move_to_trash), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text(stringResource(R.string.cancel)) }
@@ -325,7 +325,7 @@ fun PreviewPager(
                             leadingIcon = { Icon(Icons.Default.Info, null) }
                         )
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.delete)) },
+                            text = { Text(stringResource(R.string.move_to_trash)) },
                             onClick = { showDeleteConfirm = true; showMenu = false },
                             leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) }
                         )

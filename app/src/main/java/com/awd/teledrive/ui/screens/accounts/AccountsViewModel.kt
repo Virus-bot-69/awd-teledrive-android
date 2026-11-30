@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.drinkless.tdlib.TdApi
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -39,9 +40,46 @@ class AccountsViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message = _message.asStateFlow()
 
+    private val _sessions = MutableStateFlow<List<TdApi.Session>>(emptyList())
+    val sessions = _sessions.asStateFlow()
+    private val _sessionsLoading = MutableStateFlow(false)
+    val sessionsLoading = _sessionsLoading.asStateFlow()
+    private val _sessionsError = MutableStateFlow<String?>(null)
+    val sessionsError = _sessionsError.asStateFlow()
+
     fun clearMessage() { _message.value = null }
 
-    fun googleSignedInEmail(): String? = googleOAuth.signedInEmail()
+    fun refreshSessions() {
+        _sessionsLoading.value = true
+        _sessionsError.value = null
+        telegramClient.send(TdApi.GetActiveSessions()) { result ->
+            _sessionsLoading.value = false
+            if (result is TdApi.Sessions) {
+                _sessions.value = result.sessions.toList()
+            } else {
+                _sessionsError.value = (result as? TdApi.Error)?.message ?: "Unable to load Telegram sessions."
+            }
+        }
+    }
+
+    fun terminateSession(sessionId: Long) {
+        if (_sessions.value.firstOrNull { it.id == sessionId }?.isCurrent == true) {
+            _sessionsError.value = "The current device cannot revoke its own session here."
+            return
+        }
+        _sessionsLoading.value = true
+        _sessionsError.value = null
+        telegramClient.send(TdApi.TerminateSession(sessionId)) { result ->
+            if (result is TdApi.Error) {
+                _sessionsLoading.value = false
+                _sessionsError.value = result.message
+            } else {
+                refreshSessions()
+            }
+        }
+    }
+
+    val googleEmail = googleOAuth.accountEmail
 
     fun googleSignInUrl(): String? = googleOAuth.buildAuthorizationUrl()
 
@@ -104,7 +142,8 @@ class AccountsViewModel @Inject constructor(
     fun labelFor(entry: AccountEntry): String {
         if (entry.isTelegram) {
             val index = accountStore.telegramAccounts().indexOfFirst { it.id == entry.id }
-            return if (entry.label.isNotBlank()) entry.label else "Telegram account ${index + 1}"
+            return if (entry.label.isNotBlank() && !(entry.label == "Telegram" && entry.detail.isBlank()))
+                entry.label else "Telegram account ${index + 1}"
         }
         return entry.detail.ifBlank { entry.label }
     }

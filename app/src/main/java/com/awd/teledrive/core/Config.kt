@@ -1,5 +1,7 @@
 package com.awd.teledrive.core
 
+import com.awd.teledrive.BuildConfig
+
 /**
  * App-wide default configuration.
  *
@@ -20,19 +22,26 @@ object Config {
 
     // ---------------------------------------------------------------- Google
     /**
-     * OAuth client id for Google Drive / Google Photos.
+     * OAuth client id for Google Drive.
      *
      * How to get it (5 minutes, free):
      *  1. console.cloud.google.com -> create a project
-     *  2. APIs & Services -> Library -> enable "Google Drive API" (and "Photos Library API")
+     *  2. APIs & Services -> Library -> enable "Google Drive API"
      *  3. APIs & Services -> OAuth consent screen -> External -> add yourself as a test user
      *  4. APIs & Services -> Credentials -> Create credentials -> OAuth client ID
      *     -> Application type: **Android**
      *     -> Package name: com.awd.teledrive
      *     -> SHA-1: the signing certificate fingerprint (see README-HOW-TO-BUILD.md)
-     *  5. Paste the generated "<prefix>.apps.googleusercontent.com" below and rebuild.
+     *  5. On GitHub Actions, enter the client ID in the optional workflow input when
+     *     running "Build APK", OR paste it into GOOGLE_CLIENT_ID_DEFAULT below and commit.
+     *     The build automatically uses the same ID for the app and Android redirect scheme.
+     *     No Google client secret is required for this Android PKCE flow.
      */
-    const val GOOGLE_CLIENT_ID: String = ""
+    private const val GOOGLE_CLIENT_ID_DEFAULT: String = ""
+
+    /** Effective client id: workflow input/environment first, then the source default. */
+    val GOOGLE_CLIENT_ID: String
+        get() = BuildConfig.GOOGLE_CLIENT_ID.ifBlank { GOOGLE_CLIENT_ID_DEFAULT }
 
     /** True when a Google OAuth client id has been compiled in. */
     val isGoogleConfigured: Boolean
@@ -51,11 +60,4 @@ object Config {
     const val GOOGLE_DRIVE_SCOPE: String = "https://www.googleapis.com/auth/drive.readonly"
     const val GOOGLE_EMAIL_SCOPE: String = "openid email profile"
 
-    // ----------------------------------------------------------------- Admin
-    /**
-     * Local admin panel PIN. Change it before publishing. The admin panel can only
-     * manage *this device's* settings (providers, notice, audit log) — it never
-     * has access to other users' files.
-     */
-    const val ADMIN_PIN: String = "246810"
 }

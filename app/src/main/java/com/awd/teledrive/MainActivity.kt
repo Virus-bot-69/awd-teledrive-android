@@ -65,7 +65,7 @@ class MainActivity : AppCompatActivity() {
     lateinit var googleOAuth: GoogleOAuth
     
     private val securityViewModel: SecurityViewModel by viewModels()
-    private var lastPauseTime: Long = 0
+    private var appWasStopped = false
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -122,22 +122,18 @@ class MainActivity : AppCompatActivity() {
             updateRepository.checkForUpdates(manual = false)
         }
         
-        // Safety: Cancel all previous work to prevent crashes from old task versions
-        try {
-            androidx.work.WorkManager.getInstance(this).cancelAllWork()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        
         lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    val now = System.currentTimeMillis()
-                    if (lastPauseTime != 0L && (now - lastPauseTime > 30_000)) {
-                        securityViewModel.setLocked(true)
+                when (event) {
+                    Lifecycle.Event.ON_STOP -> appWasStopped = true
+                    Lifecycle.Event.ON_START -> {
+                        if (appWasStopped) {
+                            appWasStopped = false
+                            // The SecurityViewModel only locks when Master Password is enabled.
+                            securityViewModel.setLocked(true)
+                        }
                     }
-                } else if (event == Lifecycle.Event.ON_PAUSE) {
-                    lastPauseTime = System.currentTimeMillis()
+                    else -> Unit
                 }
             },
         )
@@ -150,6 +146,8 @@ class MainActivity : AppCompatActivity() {
             
             val isDarkModePref by themeViewModel.isDarkMode.collectAsState()
             val themeColor by themeViewModel.themeColor.collectAsState()
+            val backgroundImageUri by themeViewModel.backgroundImageUri.collectAsState()
+            val backgroundColor by themeViewModel.backgroundColor.collectAsState()
             val currentLanguage by settingsViewModel.currentLanguage.collectAsState()
             val updateState by updateRepository.updateState.collectAsState()
             
@@ -162,7 +160,12 @@ class MainActivity : AppCompatActivity() {
             CompositionLocalProvider(
                 LocalConfiguration provides configuration
             ) {
-                TeledriveTheme(darkTheme = darkTheme, primaryColor = themeColor) {
+                TeledriveTheme(
+                    darkTheme = darkTheme,
+                    primaryColor = themeColor,
+                    backgroundImageUri = backgroundImageUri,
+                    backgroundColorOverride = backgroundColor
+                ) {
                     val navController = rememberNavController()
                     NavGraph(navController = navController)
                     

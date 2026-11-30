@@ -14,18 +14,29 @@ class AdminViewModel @Inject constructor(
     val disabledProviders = adminStore.disabledProviders
     val notice = adminStore.notice
     val noticeEnabled = adminStore.noticeEnabled
-    val consent = adminStore.consentToSupport
     val audit = adminStore.audit
+    val hasAdminPin = adminStore.hasAdminPin
+    val pendingRecoveryCode = adminStore.pendingRecoveryCode
 
-    fun logAdminLogin() = adminStore.log("admin", "Admin panel unlocked")
+    fun logAdminLogin() = adminStore.log("owner", "Admin panel unlocked")
+
+    fun createAdminPin(pin: String): Boolean = adminStore.createAdminPin(pin)
+
+    fun verifyAdminPin(pin: String): Boolean = adminStore.verifyAdminPin(pin)
+
+    fun changeAdminPin(currentPin: String, newPin: String): Boolean =
+        adminStore.changeAdminPin(currentPin, newPin)
+
+    fun resetAdminPinWithRecoveryCode(recoveryCode: String, newPin: String): Boolean =
+        adminStore.resetAdminPinWithRecoveryCode(recoveryCode, newPin)
+
+    fun acknowledgePendingRecoveryCode() = adminStore.acknowledgePendingRecoveryCode()
 
     fun setProviderEnabled(key: String, enabled: Boolean) =
         adminStore.setProviderEnabled(key, enabled)
 
     fun setNotice(text: String, enabled: Boolean) =
         adminStore.setNotice(text, enabled)
-
-    fun setConsent(value: Boolean) = adminStore.setConsent(value)
 
     fun clearAudit() = adminStore.clearAudit()
 

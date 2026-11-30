@@ -23,28 +23,27 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockPerson
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Sms
-import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -59,8 +58,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -72,17 +69,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.awd.teledrive.R
-import com.awd.teledrive.core.Config
+import com.awd.teledrive.ui.components.QrCodeImage
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LoginScreen(
     onLoginSuccess: () -> Unit,
+    onBackToAccounts: () -> Unit = {},
     viewModel: LoginViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val authError by viewModel.authError.collectAsState()
     val isProcessing by viewModel.isProcessing.collectAsState()
+    val canReturnToAccounts by viewModel.canReturnToAccounts.collectAsState()
+    val canRequestQrLogin by viewModel.canRequestQrLogin.collectAsState()
     
     LaunchedEffect(uiState) {
         if (uiState is LoginUiState.Success) {
@@ -97,7 +97,11 @@ fun LoginScreen(
         onLoginSubmit = viewModel::onLoginSubmit,
         onCodeSubmit = viewModel::onCodeSubmit,
         onPasswordSubmit = viewModel::onPasswordSubmit,
-        onResetApi = viewModel::onResetApi
+        canReturnToAccounts = canReturnToAccounts,
+        onBackToAccounts = onBackToAccounts,
+        canRequestQrLogin = canRequestQrLogin,
+        onRequestQrLogin = viewModel::onRequestQrLogin,
+        onCancelQrLogin = viewModel::onCancelQrLogin
     )
 }
 
@@ -107,24 +111,21 @@ fun LoginContent(
     uiState: LoginUiState,
     authError: String?,
     isProcessing: Boolean,
-    onLoginSubmit: (String, String, String) -> Unit,
+    onLoginSubmit: (String) -> Unit,
     onCodeSubmit: (String) -> Unit,
     onPasswordSubmit: (String) -> Unit,
-    onResetApi: () -> Unit
+    canReturnToAccounts: Boolean = false,
+    onBackToAccounts: () -> Unit = {},
+    canRequestQrLogin: Boolean = false,
+    onRequestQrLogin: () -> Unit = {},
+    onCancelQrLogin: () -> Unit = {}
 ) {
-    // If the developer hardcoded credentials in core/Config.kt, prefill them and
-    // hide the input fields behind an "Advanced" toggle (only phone + OTP shown).
-    var apiId by remember { mutableStateOf(if (Config.isApiConfigured) Config.API_ID.toString() else "") }
-    var apiHash by remember { mutableStateOf(if (Config.isApiConfigured) Config.API_HASH else "") }
-    var showApiAdvanced by remember { mutableStateOf(!Config.isApiConfigured) }
     var phoneNumber by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var isPasswordVisible by remember { mutableStateOf(false) }
     
-    val focusManager = LocalFocusManager.current
     val scrollState = rememberScrollState()
-    val context = androidx.compose.ui.platform.LocalContext.current
 
     Scaffold(
         topBar = {
@@ -134,6 +135,16 @@ fun LoginContent(
                         stringResource(R.string.app_name), 
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     ) 
+                },
+                navigationIcon = {
+                    if (canReturnToAccounts) {
+                        IconButton(onClick = {
+                            if (uiState is LoginUiState.WaitingForQr) onCancelQrLogin()
+                            onBackToAccounts()
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to accounts")
+                        }
+                    }
                 },
                 modifier = Modifier.statusBarsPadding()
             )
@@ -167,6 +178,7 @@ fun LoginContent(
                                 is LoginUiState.InitialSetup -> Icons.Default.CloudQueue
                                 is LoginUiState.EnteringCode -> Icons.Default.Sms
                                 is LoginUiState.EnteringPassword -> Icons.Default.LockPerson
+                                is LoginUiState.WaitingForQr -> Icons.Default.QrCode2
                                 else -> Icons.AutoMirrored.Filled.Login
                             },
                             contentDescription = null,
@@ -183,6 +195,7 @@ fun LoginContent(
                         is LoginUiState.InitialSetup -> stringResource(R.string.welcome_title)
                         is LoginUiState.EnteringCode -> stringResource(R.string.enter_code)
                         is LoginUiState.EnteringPassword -> stringResource(R.string.two_step_verification)
+                        is LoginUiState.WaitingForQr -> stringResource(R.string.qr_login_title)
                         else -> stringResource(R.string.app_name)
                     },
                     style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
@@ -194,6 +207,7 @@ fun LoginContent(
                         is LoginUiState.InitialSetup -> stringResource(R.string.login_desc)
                         is LoginUiState.EnteringCode -> stringResource(R.string.code_sent)
                         is LoginUiState.EnteringPassword -> stringResource(R.string.account_protected)
+                        is LoginUiState.WaitingForQr -> stringResource(R.string.qr_login_desc)
                         else -> ""
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -226,76 +240,6 @@ fun LoginContent(
 
                 when (uiState) {
                     is LoginUiState.InitialSetup -> {
-                        if (Config.isApiConfigured) {
-                            // Default credentials are compiled in: keep the fields collapsed.
-                            TextButton(
-                                onClick = { showApiAdvanced = !showApiAdvanced },
-                                modifier = Modifier.padding(bottom = 2.dp)
-                            ) {
-                                Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (showApiAdvanced) "Hide API credentials" else "Advanced: API credentials",
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                        AnimatedVisibility(visible = showApiAdvanced) {
-                        Card(
-                            shape = MaterialTheme.shapes.large,
-                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Text(
-                                    stringResource(R.string.telegram_api).uppercase(), 
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(bottom = 12.dp)
-                                )
-                                OutlinedTextField(
-                                    value = apiId,
-                                    onValueChange = { apiId = it },
-                                    label = { Text(stringResource(R.string.api_id_label)) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                                    keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
-                                    singleLine = true,
-                                    shape = MaterialTheme.shapes.medium,
-                                    leadingIcon = { Icon(Icons.Default.VpnKey, null) },
-                                    trailingIcon = {
-                                        IconButton(onClick = {
-                                            val clipboardManager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                            clipboardManager.primaryClip?.getItemAt(0)?.text?.let { apiId = it.toString() }
-                                        }) {
-                                            Icon(Icons.Default.ContentPaste, contentDescription = stringResource(R.string.paste_label))
-                                        }
-                                    }
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                OutlinedTextField(
-                                    value = apiHash,
-                                    onValueChange = { apiHash = it },
-                                    label = { Text(stringResource(R.string.api_hash_label)) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                    keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
-                                    singleLine = true,
-                                    shape = MaterialTheme.shapes.medium,
-                                    leadingIcon = { Icon(Icons.Default.Tag, null) },
-                                    trailingIcon = {
-                                        IconButton(onClick = {
-                                            val clipboardManager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                            clipboardManager.primaryClip?.getItemAt(0)?.text?.let { apiHash = it.toString() }
-                                        }) {
-                                            Icon(Icons.Default.ContentPaste, contentDescription = stringResource(R.string.paste_label))
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                        
-                        }
                         Spacer(modifier = Modifier.height(24.dp))
 
                         OutlinedTextField(
@@ -305,39 +249,52 @@ fun LoginContent(
                             placeholder = { Text(stringResource(R.string.phone_placeholder)) },
                             modifier = Modifier.fillMaxWidth(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { onLoginSubmit(apiId, apiHash, phoneNumber) }),
+                            keyboardActions = KeyboardActions(onDone = { onLoginSubmit(phoneNumber) }),
                             leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
                             singleLine = true,
                             shape = MaterialTheme.shapes.medium
                         )
                         
-                        Spacer(modifier = Modifier.height(32.dp))
-                        
-                        val canSubmit = apiId.isNotBlank() && apiHash.isNotBlank() && phoneNumber.isNotBlank()
+                        Spacer(modifier = Modifier.height(24.dp))
 
-                        Button(
-                            onClick = { onLoginSubmit(apiId, apiHash, phoneNumber) },
-                            modifier = Modifier.fillMaxWidth().height(56.dp),
-                            shape = MaterialTheme.shapes.large,
-                            enabled = !isProcessing && canSubmit
+                        val canSubmit = phoneNumber.isNotBlank()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            if (isProcessing) {
-                                CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
-                            } else {
-                                Text(stringResource(R.string.next), style = MaterialTheme.typography.titleMedium)
-                                Spacer(Modifier.width(8.dp))
-                                Icon(Icons.AutoMirrored.Filled.ArrowForward, null)
+                            Button(
+                                onClick = { onLoginSubmit(phoneNumber) },
+                                modifier = Modifier.weight(1f).height(56.dp),
+                                shape = MaterialTheme.shapes.large,
+                                enabled = !isProcessing && canSubmit
+                            ) {
+                                if (isProcessing) {
+                                    CircularProgressIndicator(modifier = Modifier.size(22.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.phone_login_button), style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onRequestQrLogin,
+                                modifier = Modifier.weight(1f).height(56.dp),
+                                shape = MaterialTheme.shapes.large,
+                                enabled = canRequestQrLogin && !isProcessing
+                            ) {
+                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.qr_login_button), style = MaterialTheme.typography.labelLarge)
                             }
                         }
-                        
-                        TextButton(
-                            onClick = { 
-                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://my.telegram.org"))
-                                context.startActivity(intent)
-                            },
-                            modifier = Modifier.padding(top = 16.dp)
-                        ) {
-                            Text(stringResource(R.string.api_hint), fontSize = 12.sp)
+                        if (!canRequestQrLogin) {
+                            Text(
+                                text = stringResource(R.string.qr_login_waiting),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
                         }
                     }
                     
@@ -401,6 +358,41 @@ fun LoginContent(
                             } else {
                                 Text(stringResource(R.string.unlock), style = MaterialTheme.typography.titleMedium)
                             }
+                        }
+                    }
+                    is LoginUiState.WaitingForQr -> {
+                        Text(
+                            text = stringResource(R.string.qr_login_scan_instructions),
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        if (uiState.link.startsWith("tg://login?token=", ignoreCase = true)) {
+                            QrCodeImage(content = uiState.link, modifier = Modifier.size(260.dp))
+                        } else {
+                            Text(
+                                text = stringResource(R.string.qr_login_invalid),
+                                color = MaterialTheme.colorScheme.error,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = stringResource(R.string.qr_login_security_warning),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.qr_login_refresh_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        TextButton(onClick = onCancelQrLogin) {
+                            Text(stringResource(R.string.qr_login_cancel))
                         }
                     }
                     else -> {

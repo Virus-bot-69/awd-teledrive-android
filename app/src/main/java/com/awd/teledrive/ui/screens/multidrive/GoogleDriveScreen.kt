@@ -230,7 +230,7 @@ private fun SetupRequired() {
             Text("Google client ID missing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Open core/Config.kt, set GOOGLE_CLIENT_ID (instructions are in the comment above it) and rebuild the app.",
+                "Create a Google Android OAuth client ID, then enter it in the Build APK workflow input or set GOOGLE_CLIENT_ID_DEFAULT in Config.kt and rebuild.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

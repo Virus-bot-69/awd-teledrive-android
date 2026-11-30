@@ -112,7 +112,7 @@ fun MediaContent(
                     onDelete(itemsToDelete)
                     showDeleteConfirm = false
                     selectedItems = emptySet()
-                }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
+                }) { Text(stringResource(R.string.move_to_trash), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text(stringResource(R.string.cancel)) }
@@ -195,7 +195,7 @@ fun MediaContent(
                             Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = stringResource(R.string.move))
                         }
                         IconButton(onClick = { showDeleteConfirm = true }) {
-                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.delete))
+                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.move_to_trash))
                         }
                     }
                 )

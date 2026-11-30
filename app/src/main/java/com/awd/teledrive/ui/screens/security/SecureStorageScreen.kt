@@ -160,7 +160,7 @@ fun SecureStorageScreen(
                 TextButton(onClick = {
                     showDeleteConfirm?.let { viewModel.deleteItems(it) }
                     showDeleteConfirm = null
-                }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
+                }) { Text(stringResource(R.string.move_to_trash), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = null }) { Text(stringResource(R.string.cancel)) }

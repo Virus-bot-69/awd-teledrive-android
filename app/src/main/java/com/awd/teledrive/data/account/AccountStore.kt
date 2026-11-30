@@ -152,6 +152,35 @@ class AccountStore @Inject constructor(
         persistActive()
     }
 
+    /** Returns an already stored Telegram account that owns this phone number (except one DB slot). */
+    fun findTelegramAccountByPhone(phone: String, exceptDbDir: String? = null): AccountEntry? {
+        val key = normalizePhone(phone)
+        if (key.length < 5) return null
+        return telegramAccounts().firstOrNull {
+            it.dbDir != exceptDbDir && normalizePhone(it.detail) == key
+        }
+    }
+
+    /** Save the TDLib profile after login and report whether another slot has the same number. */
+    fun updateTelegramProfile(dbDir: String, displayName: String, phone: String): Boolean {
+        val duplicate = findTelegramAccountByPhone(phone, exceptDbDir = dbDir) != null
+        _accounts.value = _accounts.value.map { account ->
+            if (account.isTelegram && account.dbDir == dbDir) {
+                account.copy(
+                    label = displayName.ifBlank { account.label },
+                    detail = phone.trim()
+                )
+            } else account
+        }
+        persist()
+        return duplicate
+    }
+
+    private fun normalizePhone(phone: String): String {
+        val digits = phone.filter(Char::isDigit)
+        return if (digits.startsWith("00")) digits.drop(2) else digits
+    }
+
     fun remove(entry: AccountEntry): Boolean {
         // Never let the user delete the last Telegram account: TDLib always needs one slot.
         if (entry.isTelegram && telegramAccounts().size <= 1) return false

@@ -135,6 +135,9 @@ interface DriveDao {
     @Query("SELECT * FROM drive_items WHERE isFolder = 0 AND (splitGroupId IS NULL OR partIndex = 0) ORDER BY createdAt DESC")
     fun getAllFiles(): Flow<List<DriveItemEntity>>
 
+    @Query("SELECT * FROM drive_items WHERE (splitGroupId IS NULL OR partIndex = 0) ORDER BY createdAt DESC")
+    fun getAllDriveItems(): Flow<List<DriveItemEntity>>
+
     @Query("SELECT SUM(size) FROM drive_items WHERE isFolder = 0")
     fun getTotalSize(): Flow<Long?>
 

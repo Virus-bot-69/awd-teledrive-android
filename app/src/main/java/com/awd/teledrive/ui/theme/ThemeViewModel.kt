@@ -24,6 +24,31 @@ class ThemeViewModel @Inject constructor(
     )
     val themeColor = _themeColor.asStateFlow()
 
+    private val _backgroundColor = MutableStateFlow(
+        if (secureSettings.getBoolean("theme_background_color_enabled", false)) {
+            Color(secureSettings.getInt("theme_background_color", 0xFF1C1B1F.toInt()))
+        } else null
+    )
+    val backgroundColor = _backgroundColor.asStateFlow()
+
+    private val _backgroundImageUri = MutableStateFlow(
+        secureSettings.getString("theme_background_image_uri", "")?.takeIf { it.isNotBlank() }
+    )
+    val backgroundImageUri = _backgroundImageUri.asStateFlow()
+
+    fun setBackgroundColor(color: Color?) {
+        _backgroundColor.value = color
+        secureSettings.saveBoolean("theme_background_color_enabled", color != null)
+        if (color != null) {
+            secureSettings.saveInt("theme_background_color", color.toArgb())
+        }
+    }
+
+    fun setBackgroundImage(uri: String?) {
+        _backgroundImageUri.value = uri?.takeIf { it.isNotBlank() }
+        secureSettings.saveString("theme_background_image_uri", _backgroundImageUri.value ?: "")
+    }
+
     fun setDarkMode(enabled: Boolean?) {
         _isDarkMode.value = enabled
         if (enabled == null) {

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.awd.teledrive.R
+import com.awd.teledrive.data.account.AccountStore
 import com.awd.teledrive.data.repository.AuthRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -21,6 +22,7 @@ sealed class LoginUiState {
     object InitialSetup : LoginUiState()
     object EnteringCode : LoginUiState()
     object EnteringPassword : LoginUiState()
+    data class WaitingForQr(val link: String) : LoginUiState()
     object Loading : LoginUiState()
     object Success : LoginUiState()
 }
@@ -28,8 +30,13 @@ sealed class LoginUiState {
 @HiltViewModel
 class LoginViewModel @Inject constructor(
     private val authRepository: AuthRepository,
+    private val accountStore: AccountStore,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
+
+    val canReturnToAccounts: StateFlow<Boolean> = accountStore.accounts
+        .map { accounts -> accounts.count { it.isTelegram } > 1 }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), accountStore.telegramAccounts().size > 1)
 
     private val _isProcessing = MutableStateFlow(false)
     val isProcessing = _isProcessing.asStateFlow()
@@ -39,6 +46,10 @@ class LoginViewModel @Inject constructor(
             if (error.isNullOrEmpty()) null else mapTechnicalError(error)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val canRequestQrLogin: StateFlow<Boolean> = authRepository.authState
+        .map { it is TdApi.AuthorizationStateWaitPhoneNumber }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private fun mapTechnicalError(error: String): String {
         return when {
@@ -57,9 +68,12 @@ class LoginViewModel @Inject constructor(
         .map { state ->
             when (state) {
                 is TdApi.AuthorizationStateWaitTdlibParameters,
-                is TdApi.AuthorizationStateWaitPhoneNumber -> LoginUiState.InitialSetup
+                is TdApi.AuthorizationStateWaitPhoneNumber,
+                is TdApi.AuthorizationStateLoggingOut,
+                is TdApi.AuthorizationStateClosed -> LoginUiState.InitialSetup
                 is TdApi.AuthorizationStateWaitCode -> LoginUiState.EnteringCode
                 is TdApi.AuthorizationStateWaitPassword -> LoginUiState.EnteringPassword
+                is TdApi.AuthorizationStateWaitOtherDeviceConfirmation -> LoginUiState.WaitingForQr(state.link)
                 is TdApi.AuthorizationStateReady -> LoginUiState.Success
                 null -> {
                     // Jika state belum ada, cek apakah API sudah siap. 
@@ -83,7 +97,8 @@ class LoginViewModel @Inject constructor(
                     pendingPhoneNumber = null
                     authRepository.setPhoneNumber(phone)
                 }
-                if (state is TdApi.AuthorizationStateWaitCode) {
+                if (state is TdApi.AuthorizationStateWaitCode ||
+                    state is TdApi.AuthorizationStateWaitOtherDeviceConfirmation) {
                     _isProcessing.value = false
                 }
             }
@@ -100,19 +115,14 @@ class LoginViewModel @Inject constructor(
         }
     }
 
-    fun onLoginSubmit(apiId: String, apiHash: String, phoneNumber: String) {
-        if (apiId.isBlank() || apiHash.isBlank() || phoneNumber.isBlank()) {
+    fun onLoginSubmit(phoneNumber: String) {
+        if (phoneNumber.isBlank()) {
             authRepository.setLocalError(context.getString(R.string.err_all_fields_required))
             return
         }
-        
-        val id = apiId.trim().toIntOrNull()
-        if (id == null || id <= 0) {
-            authRepository.setLocalError(context.getString(R.string.err_api_invalid))
-            return
-        }
 
-        if (apiHash.trim().length < 10) {
+        val (id, hash) = authRepository.apiCredentials()
+        if (id <= 0 || hash.length < 10) {
             authRepository.setLocalError(context.getString(R.string.err_api_invalid))
             return
         }
@@ -120,15 +130,14 @@ class LoginViewModel @Inject constructor(
         _isProcessing.value = true
         val phone = phoneNumber.trim()
         pendingPhoneNumber = phone
-        
+
         val currentState = authRepository.authState.value
         if (currentState is TdApi.AuthorizationStateWaitPhoneNumber) {
-            // If already in WaitPhoneNumber, submit phone directly
             pendingPhoneNumber = null
             authRepository.setPhoneNumber(phone)
         } else {
-            // Otherwise, save API credentials and wait for state update
-            authRepository.saveApiCredentials(id, apiHash.trim())
+            // Credentials remain internal; the login form only asks for the phone number.
+            authRepository.saveApiCredentials(id, hash)
         }
     }
 
@@ -136,6 +145,19 @@ class LoginViewModel @Inject constructor(
         pendingPhoneNumber = null
         _isProcessing.value = false
         authRepository.clearApiCredentials()
+    }
+
+    fun onRequestQrLogin() {
+        if (_isProcessing.value) return
+        _isProcessing.value = true
+        authRepository.requestQrCodeAuthentication { succeeded ->
+            if (!succeeded) _isProcessing.value = false
+        }
+    }
+
+    fun onCancelQrLogin() {
+        authRepository.cancelQrCodeAuthentication()
+        _isProcessing.value = false
     }
 
     fun onCodeSubmit(code: String) {

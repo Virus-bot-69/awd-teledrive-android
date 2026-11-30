@@ -12,7 +12,25 @@ data class TeleDriveManifest(
     val splitFileMasters: Map<String, SplitFileMaster> = emptyMap(), // groupId -> MasterRecord
     val folderMetadataIds: Map<String, Long> = emptyMap(), // virtualId -> messageId
     val fileMetadataIds: Map<String, Long> = emptyMap(), // telegramMessageId -> metadataMessageId
-    val deletedFolderIds: Map<String, Long> = emptyMap() // virtualId -> deletedAt timestamp
+    val deletedFolderIds: Map<String, Long> = emptyMap(), // virtualId -> deletedAt timestamp
+    // Durable cloud tombstones: keys use file:<chatId>:<messageId>, physical:<chatId>, virtual:<virtualId>.
+    // Restore/permanent-delete timestamps prevent older manifest backups from re-trashing an item.
+    val trashRecords: Map<String, TrashRecord> = emptyMap()
+)
+
+@Serializable
+data class TrashRecord(
+    val trashedAt: Long = 0L,
+    val restoredAt: Long = 0L,
+    val permanentlyDeletedAt: Long = 0L
+) {
+    val isTrashed: Boolean get() = trashedAt > restoredAt && trashedAt > permanentlyDeletedAt
+}
+
+data class TrashEntry(
+    val key: String,
+    val item: DriveItem,
+    val deletedAt: Long
 )
 
 @Serializable

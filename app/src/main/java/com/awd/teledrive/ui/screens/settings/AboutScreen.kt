@@ -127,7 +127,7 @@ fun AboutScreen(
             SettingsCategory(title = stringResource(R.string.version))
             SettingsClickableRow(
                 icon = Icons.Default.Info,
-                title = "Awd TeleDrive",
+                title = "My Personal Drive",
                 subtitle = "v${viewModel.versionName} (${viewModel.versionCode}) • ${stringResource(R.string.version_history)}",
                 onClick = { showChangelogDialog = true }
             )

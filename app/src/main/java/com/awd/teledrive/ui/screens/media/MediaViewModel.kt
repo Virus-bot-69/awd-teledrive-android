@@ -48,7 +48,7 @@ class MediaViewModel @Inject constructor(
 
     fun deleteItems(files: List<DriveItem.File>) {
         viewModelScope.launch {
-            driveRepository.permanentlyDeleteItems(files)
+            driveRepository.moveItemsToTrash(files)
         }
     }
 

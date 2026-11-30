@@ -121,7 +121,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -154,6 +157,7 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val items by viewModel.items.collectAsState()
+    val recentMedia by viewModel.recentMedia.collectAsState()
     val totalStorageUsed by viewModel.totalStorageUsed.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val sortOrder by viewModel.sortOrder.collectAsState()
@@ -168,6 +172,7 @@ fun HomeScreen(
 
     HomeContent(
         items = items,
+        recentMedia = recentMedia,
         totalStorageUsed = totalStorageUsed,
         searchQuery = searchQuery,
         sortOrder = sortOrder,
@@ -190,6 +195,7 @@ fun HomeScreen(
         isPasswordSet = viewModel.isPasswordSet(),
         onUploadFile = viewModel::uploadFile,
         onDeleteItems = viewModel::deleteItems,
+        onPermanentlyDeleteItems = viewModel::permanentlyDeleteItems,
         onMoveItems = viewModel::moveItems,
         onMoveFolderContents = viewModel::moveFolderContentsAndDelete,
         onDownloadFile = viewModel::downloadFile,
@@ -210,6 +216,7 @@ fun HomeScreen(
 @Composable
 fun HomeContent(
     items: List<DriveItem>,
+    recentMedia: List<DriveItem.File> = emptyList(),
     totalStorageUsed: Long,
     searchQuery: String,
     sortOrder: SortOrder,
@@ -232,6 +239,7 @@ fun HomeContent(
     isPasswordSet: Boolean,
     onUploadFile: (String, String) -> Unit,
     onDeleteItems: (List<DriveItem>) -> Unit,
+    onPermanentlyDeleteItems: (List<DriveItem>) -> Unit,
     onMoveItems: (Set<Long>, Long) -> Unit,
     onMoveFolderContents: (Long, Long) -> Unit,
     onDownloadFile: (Long, Long, String) -> Unit,
@@ -259,6 +267,7 @@ fun HomeContent(
     var showFolderDialog by remember { mutableStateOf(false) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf<List<DriveItem>?>(null) }
+    var showPermanentDeleteConfirm by remember { mutableStateOf<List<DriveItem>?>(null) }
     var itemToRename by remember { mutableStateOf<DriveItem?>(null) }
     var renameValue by remember { mutableStateOf("") }
 
@@ -295,6 +304,20 @@ fun HomeContent(
     var isVirtualFolder by remember { mutableStateOf(true) }
     var isSecureFolder by remember { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(isSearchActive) {
+        if (isSearchActive) {
+            searchFocusRequester.requestFocus()
+            keyboardController?.show()
+        } else {
+            keyboardController?.hide()
+        }
+    }
+
+    val showRecentMedia = currentFolderId == null && currentVirtualFolderId == "0" &&
+        searchQuery.isBlank() && !isSearchActive && filterType == FilterType.ALL && recentMedia.isNotEmpty()
 
     val multiFilePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetMultipleContents()
@@ -388,10 +411,36 @@ fun HomeContent(
                     showDeleteConfirm?.let { onDeleteItems(it) }
                     showDeleteConfirm = null
                     selectedItems = emptySet()
-                }) { Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error) }
+                }) { Text(stringResource(R.string.move_to_trash), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = null }) { Text(stringResource(R.string.cancel)) }
+                Row {
+                    TextButton(onClick = {
+                        showPermanentDeleteConfirm = showDeleteConfirm
+                        showDeleteConfirm = null
+                    }) { Text(stringResource(R.string.permanent_delete), color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = { showDeleteConfirm = null }) { Text(stringResource(R.string.cancel)) }
+                }
+            }
+        )
+    }
+
+    if (showPermanentDeleteConfirm != null) {
+        AlertDialog(
+            onDismissRequest = { showPermanentDeleteConfirm = null },
+            title = { Text(stringResource(R.string.permanent_delete_title)) },
+            text = { Text(stringResource(R.string.permanent_delete_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showPermanentDeleteConfirm?.let { onPermanentlyDeleteItems(it) }
+                    showPermanentDeleteConfirm = null
+                    selectedItems = emptySet()
+                }) { Text(stringResource(R.string.permanent_delete), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPermanentDeleteConfirm = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
             }
         )
     }
@@ -728,7 +777,7 @@ fun HomeContent(
                                         showDeleteConfirm = itemsToDelete
                                     }
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.delete))
+                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.move_to_trash))
                                 }
                             }
                         )
@@ -819,7 +868,7 @@ fun HomeContent(
                                                 value = searchQuery,
                                                 onValueChange = onSearchQueryChange,
                                                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                                                modifier = Modifier.fillMaxWidth()
+                                                modifier = Modifier.fillMaxWidth().focusRequester(searchFocusRequester)
                                             )
                                             if (searchQuery.isEmpty()) {
                                                 Text(stringResource(R.string.search_teledrive), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -898,7 +947,14 @@ fun HomeContent(
                         }
                     }
 
-                    if (items.isEmpty()) {
+                    if (showRecentMedia) {
+                        RecentUploadsSection(
+                            files = recentMedia,
+                            onOpenFile = onNavigateToPreview
+                        )
+                    }
+
+                    if (items.isEmpty() && !showRecentMedia) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
@@ -923,14 +979,14 @@ fun HomeContent(
                                 }
                             }
                         }
-                    } else {
+                    } else if (items.isNotEmpty()) {
                         if (isGridView) {
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(2),
                                 contentPadding = PaddingValues(16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.weight(1f).fillMaxWidth()
                             ) {
                                 items(items) { item ->
                                     val isSelected = selectedItems.contains(item.id)
@@ -981,7 +1037,7 @@ fun HomeContent(
                         } else {
                             LazyColumn(
                                 contentPadding = PaddingValues(vertical = 8.dp),
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.weight(1f).fillMaxWidth()
                             ) {
                                 items(items) { item ->
                                     val isSelected = selectedItems.contains(item.id)
@@ -1037,6 +1093,68 @@ fun HomeContent(
     }
 }
 
+@Composable
+private fun RecentUploadsSection(
+    files: List<DriveItem.File>,
+    onOpenFile: (DriveItem.File) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp)) {
+        Text(
+            text = stringResource(R.string.recent_uploads),
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+        androidx.compose.foundation.lazy.LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.height(168.dp)
+        ) {
+            items(files, key = { "${it.parentChatId}:${it.id}" }) { file ->
+                OutlinedCard(
+                    modifier = Modifier
+                        .width(148.dp)
+                        .height(160.dp)
+                        .clickable { onOpenFile(file) }
+                ) {
+                    Column {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(112.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val previewPath = file.localPath ?: file.thumbnailPath
+                            if (!previewPath.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = previewPath,
+                                    contentDescription = file.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (file.mimeType.startsWith("video/")) Icons.Default.VideoFile else Icons.Default.Image,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(40.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = file.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Preview(showBackground = true)
 @Composable
 fun HomePreview() {
@@ -1068,6 +1186,7 @@ fun HomePreview() {
             isPasswordSet = true,
             onUploadFile = { _, _ -> },
             onDeleteItems = { _ -> },
+            onPermanentlyDeleteItems = { _ -> },
             onMoveItems = { _, _ -> },
             onMoveFolderContents = { _, _ -> },
             onDownloadFile = { _, _, _ -> },
@@ -1364,7 +1483,7 @@ fun DriveListItem(
 
                     onDeleteClick?.let {
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.delete)) },
+                            text = { Text(stringResource(R.string.move_to_trash)) },
                             onClick = {
                                 it()
                                 showItemMenu = false
@@ -1540,7 +1659,7 @@ fun DriveGridItem(
                             }
                             onDeleteClick?.let {
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.delete)) },
+                                    text = { Text(stringResource(R.string.move_to_trash)) },
                                     onClick = { it(); showItemMenu = false },
                                     leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) }
                                 )
@@ -1750,6 +1869,24 @@ private fun getFileIconAndColor(item: DriveItem): Pair<ImageVector, Color> {
         val file = item as DriveItem.File
         return when {
             file.mimeType.startsWith("image/") -> Icons.Default.Image to Color(0xFF4CAF50)
+            file.mimeType.startsWith("video/") -> Icons.Default.VideoFile to Color(0xFFE91E63)
+            file.mimeType.startsWith("audio/") -> Icons.Default.AudioFile to Color(0xFFFF9800)
+            file.mimeType == "application/pdf" -> Icons.Default.PictureAsPdf to Color(0xFFF44336)
+            file.mimeType.contains("zip") || file.mimeType.contains("rar") || file.mimeType.contains("7z") -> Icons.Default.FolderZip to Color(0xFF9C27B0)
+            file.mimeType.contains("text/") -> Icons.AutoMirrored.Filled.Article to Color(0xFF607D8B)
+            file.mimeType.contains("android.package-archive") -> Icons.Default.Android to Color(0xFF3DDC84)
+            else -> Icons.AutoMirrored.Filled.InsertDriveFile to MaterialTheme.colorScheme.onSurfaceVariant
+        }
+    }
+}
+
+private fun formatSize(size: Long): String {
+    if (size <= 0) return "0 B"
+    val units = arrayOf("B", "KB", "MB", "GB", "TB")
+    val digitGroups = (log10(size.toDouble()) / log10(1024.0)).toInt()
+    return String.format(Locale.getDefault(), "%.1f %s", size / 1024.0.pow(digitGroups.toDouble()), units[digitGroups])
+}
+ge/") -> Icons.Default.Image to Color(0xFF4CAF50)
             file.mimeType.startsWith("video/") -> Icons.Default.VideoFile to Color(0xFFE91E63)
             file.mimeType.startsWith("audio/") -> Icons.Default.AudioFile to Color(0xFFFF9800)
             file.mimeType == "application/pdf" -> Icons.Default.PictureAsPdf to Color(0xFFF44336)

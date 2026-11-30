@@ -6,6 +6,18 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// One client id feeds both BuildConfig (OAuth requests) and the manifest redirect scheme.
+// Precedence: explicit Gradle property -> GitHub Actions env/input -> source default in Config.kt.
+val sourceGoogleClientId = runCatching {
+    val configText = file("src/main/java/com/awd/teledrive/core/Config.kt").readText()
+    Regex("const\\s+val\\s+GOOGLE_CLIENT_ID_DEFAULT\\s*:\\s*String\\s*=\\s*\"([^\"]*)\"")
+        .find(configText)?.groupValues?.getOrNull(1).orEmpty()
+}.getOrDefault("")
+val googleClientIdForBuild = providers.gradleProperty("GOOGLE_CLIENT_ID").orNull?.takeIf { it.isNotBlank() }
+    ?: System.getenv("GOOGLE_CLIENT_ID")?.takeIf { it.isNotBlank() }
+    ?: sourceGoogleClientId
+val escapedGoogleClientId = googleClientIdForBuild.replace("\\", "\\\\").replace("\"", "\\\"")
+
 android {
     namespace = "com.awd.teledrive"
     compileSdk = 37
@@ -27,17 +39,16 @@ android {
         applicationId = "com.awd.teledrive"
         minSdk = 24
         targetSdk = 35
-        versionCode = 8
-        versionName = "2.0.0"
+        versionCode = 15
+        versionName = "2.0.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$escapedGoogleClientId\"")
 
-        // OAuth redirect scheme for Google Sign-In. Keep in sync with Config.googleRedirectScheme.
-        val googleClientId = (project.findProperty("GOOGLE_CLIENT_ID") as String?)
-            ?: System.getenv("GOOGLE_CLIENT_ID") ?: ""
+        // Keep the OAuth callback scheme in sync with the client ID compiled into the app.
         manifestPlaceholders["appAuthRedirectScheme"] =
-            if (googleClientId.isNotBlank() && googleClientId.contains(".apps.googleusercontent.com"))
-                "com.googleusercontent.apps." + googleClientId.substringBefore(".apps.googleusercontent.com")
+            if (googleClientIdForBuild.isNotBlank() && googleClientIdForBuild.contains(".apps.googleusercontent.com"))
+                "com.googleusercontent.apps." + googleClientIdForBuild.substringBefore(".apps.googleusercontent.com")
             else "com.awd.teledrive.oauth"
 
         // Hanya sertakan arsitektur yang umum digunakan untuk mengurangi ukuran APK
@@ -102,7 +113,7 @@ androidComponents {
     onVariants { variant ->
         variant.outputs.forEach { output ->
             val abi = output.filters.find { it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI }?.identifier ?: "universal"
-            (output as? com.android.build.api.variant.impl.VariantOutputImpl)?.outputFileName?.set("awd-teledrive-v${android.defaultConfig.versionName}-$abi-${variant.name}.apk")
+            (output as? com.android.build.api.variant.impl.VariantOutputImpl)?.outputFileName?.set("my-personal-drive-v${android.defaultConfig.versionName}-$abi-${variant.name}.apk")
         }
     }
 }
@@ -157,6 +168,9 @@ dependencies {
 
     // Kotlin Serialization
     implementation(libs.kotlinx.serialization.json)
+
+    // Local QR rendering for Telegram's native, short-lived device-link login.
+    implementation("com.google.zxing:core:3.5.3")
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

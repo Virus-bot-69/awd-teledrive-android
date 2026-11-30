@@ -7,22 +7,14 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import org.drinkless.tdlib.Client
 import org.drinkless.tdlib.TdApi
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Owns the TDLib client(s) of the app.
- *
- * Multi-account support: the tdlibx wrapper (com.github.tdlibx:td) has no close() method,
- * so a client cannot be shut down once created. Instead we keep ONE CLIENT PER DATABASE
- * DIRECTORY and reuse it:
- *
- *  - switching to an account that was used before just re-points [current] to its old client
- *    (TDLib keeps that session alive, so switching back is instant),
- *  - a brand new account gets a new client with its own database directory,
- *  - every client is tagged with a generation number; updates from a client that is no
- *    longer the current one are dropped, so screens never show another account's data.
+ * Owns the TDLib client for each account database directory.
+ * tdlibx's Client wrapper has no close() method, so clients are retained and reused when
+ * switching accounts. Updates are accepted only from the currently active client.
  */
 @Singleton
 class TelegramClient @Inject constructor(
@@ -34,10 +26,14 @@ class TelegramClient @Inject constructor(
     }
 
     private val clients = HashMap<String, Client>()
-    private val generation = AtomicInteger(0)
 
     @Volatile
     private var current: Client? = null
+
+    /** Increments whenever the active TDLib client instance changes or is reactivated. */
+    @Volatile
+    var clientGeneration: Long = 0L
+        private set
 
     /** Folder name (inside filesDir) the active client is using. */
     @Volatile
@@ -57,23 +53,34 @@ class TelegramClient @Inject constructor(
     @Synchronized
     private fun activate(dirName: String) {
         databaseDirectoryName = dirName
-        val gen = generation.incrementAndGet()
-        val existing = clients[dirName]
-        if (existing != null) {
-            Log.d(TAG, "activate(): reusing existing client for $dirName")
-            current = existing
+        clients[dirName]?.let { existing ->
+            Log.d(TAG, "activate(): reusing client for $dirName")
+            if (current !== existing) {
+                clientGeneration += 1L
+                current = existing
+            }
+            requestAuthorizationState(existing)
             return
         }
+
+        // Invalidate callbacks from the previous client even if native client creation fails.
+        current = null
+        clientGeneration += 1L
         try {
             System.loadLibrary("tdjni")
             Log.d(TAG, "activate(): creating client for $dirName")
+            val clientRef = AtomicReference<Client?>()
             val client = Client.create(
-                { update -> if (gen == generation.get()) _updates.tryEmit(update) },
+                { update ->
+                    if (current === clientRef.get()) _updates.tryEmit(update)
+                },
                 null,
                 null,
             )
+            clientRef.set(client)
             clients[dirName] = client
             current = client
+            requestAuthorizationState(client)
         } catch (e: UnsatisfiedLinkError) {
             Log.e(TAG, "Failed to load TDLib native library", e)
         } catch (e: Exception) {
@@ -81,18 +88,47 @@ class TelegramClient @Inject constructor(
         }
     }
 
-    /**
-     * Switches the active TDLib client to [dirName] (default: the active account's folder).
-     * Safe to call from a background thread.
-     */
+    private fun requestAuthorizationState(client: Client) {
+        client.send(TdApi.GetAuthorizationState()) { result ->
+            if (current === client && result is TdApi.AuthorizationState) {
+                _updates.tryEmit(TdApi.UpdateAuthorizationState(result))
+            }
+        }
+    }
+
+    /** Switches the active TDLib client to [dirName] (default: the active account's folder). */
     fun restart(dirName: String = accountStore.activeTelegramDbDir()) {
         Log.d(TAG, "restart() -> $dirName")
         activate(dirName)
     }
 
+    /** Closes and recreates only the active TDLib client without calling Client.close(). */
+    @Synchronized
+    fun resetActiveClient() {
+        val dirName = databaseDirectoryName
+        val previous = clients.remove(dirName)
+        if (previous == null) {
+            activate(dirName)
+            return
+        }
+        if (current === previous) {
+            current = null
+            // Drop any outstanding callbacks while the old native client is closing.
+            clientGeneration += 1L
+        }
+        previous.send(TdApi.Close()) {
+            synchronized(this) {
+                if (databaseDirectoryName == dirName && current == null) activate(dirName)
+            }
+        }
+    }
+
     val isReady: Boolean get() = current != null
 
-    fun send(function: TdApi.Function<out TdApi.Object>, resultHandler: Client.ResultHandler = Client.ResultHandler { }) {
+    fun send(
+        function: TdApi.Function<out TdApi.Object>,
+        resultHandler: Client.ResultHandler = Client.ResultHandler { }
+    ) {
         val client = current
         if (client != null) {
             client.send(function, resultHandler)

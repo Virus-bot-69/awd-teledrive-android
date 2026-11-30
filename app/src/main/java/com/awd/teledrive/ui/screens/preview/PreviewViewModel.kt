@@ -173,7 +173,7 @@ class PreviewViewModel @Inject constructor(
 
     fun deleteItem(file: DriveItem.File) {
         viewModelScope.launch {
-            driveRepository.permanentlyDeleteItems(listOf(file))
+            driveRepository.moveItemsToTrash(listOf(file))
         }
     }
 

@@ -75,6 +75,15 @@ class HomeViewModel @Inject constructor(
     val totalStorageUsed: StateFlow<Long> = driveRepository.getTotalStorageUsed()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
+    val recentMedia: StateFlow<List<DriveItem.File>> = driveRepository.getAllFiles()
+        .map { files ->
+            files.asSequence()
+                .filter { !it.isEncrypted && (it.mimeType.startsWith("image/") || it.mimeType.startsWith("video/")) }
+                .take(10)
+                .toList()
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val items: StateFlow<List<DriveItem>> = combine(
         listOf(_currentFolderId, _currentVirtualFolderId, _searchQuery, _sortOrder, _filterType, driveRepository.getSavedMessagesChatIdFlow())
@@ -247,8 +256,12 @@ class HomeViewModel @Inject constructor(
 
     fun deleteItems(itemsToDelete: List<DriveItem>) {
         viewModelScope.launch {
-            driveRepository.permanentlyDeleteItems(itemsToDelete)
+            driveRepository.moveItemsToTrash(itemsToDelete)
         }
+    }
+
+    fun permanentlyDeleteItems(itemsToDelete: List<DriveItem>) {
+        driveRepository.permanentlyDeleteItems(itemsToDelete)
     }
 
     fun moveItems(ids: Set<Long>, targetChatId: Long) {

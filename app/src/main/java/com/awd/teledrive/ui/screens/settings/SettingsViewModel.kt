@@ -5,6 +5,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.awd.teledrive.core.Config
 import com.awd.teledrive.core.utils.VersionUtils
 import com.awd.teledrive.data.repository.AuthRepository
 import com.awd.teledrive.data.repository.DriveRepository
@@ -72,6 +73,12 @@ class SettingsViewModel @Inject constructor(
     val cacheAgeLimit = settingsRepository.cacheAgeLimit
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsRepository.DEFAULT_CACHE_AGE)
 
+    val trashRetentionDays = settingsRepository.trashRetentionDays
+
+    fun setTrashRetentionDays(days: Int) {
+        settingsRepository.setTrashRetentionDays(days)
+    }
+
     val updateState = updateRepository.updateState
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UpdateState.Idle)
 
@@ -109,11 +116,18 @@ class SettingsViewModel @Inject constructor(
     private val _downloadUri = MutableStateFlow(secureSettings.getDownloadUri())
     val downloadUri = _downloadUri.asStateFlow()
 
-    fun getApiCredentials(): Pair<Int, String> {
+    private fun readApiCredentials(): Pair<Int, String> {
         val id = secureSettings.getInt("api_id", 0)
         val hash = secureSettings.getString("api_hash", "") ?: ""
+        if (id != 0 && hash.isNotBlank()) return id to hash
+        if (!secureSettings.getBoolean("api_explicitly_cleared", false)) return Config.API_ID to Config.API_HASH
         return id to hash
     }
+
+    private val _apiCredentials = MutableStateFlow(readApiCredentials())
+    val apiCredentials = _apiCredentials.asStateFlow()
+
+    fun getApiCredentials(): Pair<Int, String> = _apiCredentials.value
 
     fun setDownloadUri(uri: String?) {
         if (uri == null) {
@@ -139,6 +153,7 @@ class SettingsViewModel @Inject constructor(
 
     fun saveApiCredentials(apiId: Int, apiHash: String) {
         authRepository.saveApiCredentials(apiId, apiHash)
+        _apiCredentials.value = apiId to apiHash
     }
 
     fun clearCache() {

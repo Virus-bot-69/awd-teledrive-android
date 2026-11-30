@@ -9,6 +9,8 @@ import com.awd.teledrive.data.secure.SecureSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -33,6 +35,11 @@ class GoogleOAuth @Inject constructor(
     private val secureSettings: SecureSettings,
     @param:ApplicationContext private val context: Context
 ) {
+    private val _accountEmail = MutableStateFlow(
+        secureSettings.getString(K_EMAIL, "")?.takeIf { it.isNotBlank() }
+    )
+    val accountEmail = _accountEmail.asStateFlow()
+
     companion object {
         private const val TAG = "GoogleOAuth"
         private const val AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -124,12 +131,13 @@ class GoogleOAuth @Inject constructor(
         secureSettings.getString(K_ACCESS, "")
     }
 
-    fun signedInEmail(): String? = secureSettings.getString(K_EMAIL, "")?.ifBlank { null }
+    fun signedInEmail(): String? = _accountEmail.value
 
     fun isSignedIn(): Boolean =
         !(secureSettings.getString(K_REFRESH, "") ?: "").isNullOrEmpty()
 
     fun signOut() {
+        _accountEmail.value = null
         listOf(K_ACCESS, K_REFRESH, K_EXPIRES, K_EMAIL, K_VERIFIER, K_STATE).forEach {
             secureSettings.saveString(it, "")
         }
@@ -147,7 +155,9 @@ class GoogleOAuth @Inject constructor(
             conn.readTimeout = 15000
             if (conn.responseCode == 200) {
                 val json = JSONObject(conn.inputStream.bufferedReader().readText())
-                secureSettings.saveString(K_EMAIL, json.optString("email", ""))
+                val email = json.optString("email", "")
+                secureSettings.saveString(K_EMAIL, email)
+                _accountEmail.value = email.takeIf { it.isNotBlank() }
             }
             conn.disconnect()
         } catch (e: Exception) {

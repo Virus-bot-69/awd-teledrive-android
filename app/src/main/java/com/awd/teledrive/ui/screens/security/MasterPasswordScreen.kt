@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -39,7 +40,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.fragment.app.FragmentActivity
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.awd.teledrive.R
 import com.awd.teledrive.core.BiometricHelper
@@ -53,18 +53,23 @@ fun MasterPasswordScreen(
 ) {
     val isPasswordSet by viewModel.isPasswordSet.collectAsState()
     val isBiometricEnabled by viewModel.isBiometricEnabled.collectAsState()
+    val isRecoveryCodeSet by viewModel.isRecoveryCodeSet.collectAsState()
     val error by viewModel.error.collectAsState()
     val context = LocalContext.current
+    var showRecoveryReset by remember { mutableStateOf(false) }
+    var recoveryCodeToShow by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(isPasswordSet, isBiometricEnabled) {
-        if (isPasswordSet && isBiometricEnabled) {
-            val activity = context as? FragmentActivity
+        if (isPasswordSet && isBiometricEnabled && BiometricHelper.canAuthenticate(context)) {
+            val activity = BiometricHelper.findFragmentActivity(context)
             if (activity != null) {
                 BiometricHelper.showPrompt(
-                    activity, 
+                    activity,
                     title = context.getString(R.string.biometric_login_title),
-                    onSuccess = onSuccess, 
-                    onError = { }
+                    onSuccess = {
+                        if (viewModel.unlockAppWithBiometric()) onSuccess()
+                    },
+                    onError = { /* The password field remains available as a fallback. */ }
                 )
             }
         }
@@ -73,17 +78,38 @@ fun MasterPasswordScreen(
     MasterPasswordContent(
         isPasswordSet = isPasswordSet,
         error = error,
+        onPasswordCreated = {
+            recoveryCodeToShow = viewModel.takePendingRecoveryCode()
+            if (recoveryCodeToShow == null) onSuccess()
+        },
         onVerifyPassword = { pass ->
             if (viewModel.verifyPassword(pass)) {
                 onSuccess()
                 true
             } else false
         },
-        onSetPassword = { pass ->
-            viewModel.setPassword(pass)
-            onSuccess()
-        }
+        onSetPassword = { pass -> viewModel.setPassword(pass) },
+        onForgotPassword = { showRecoveryReset = true }
     )
+
+    if (showRecoveryReset) {
+        RecoveryPasswordResetDialog(
+            recoveryCodeAvailable = isRecoveryCodeSet,
+            onDismiss = { showRecoveryReset = false },
+            onRecover = viewModel::resetPasswordWithRecoveryCode,
+            onRecoveryComplete = { code -> recoveryCodeToShow = code }
+        )
+    }
+
+    recoveryCodeToShow?.let { code ->
+        RecoveryCodeDialog(
+            code = code,
+            onDismiss = {
+                recoveryCodeToShow = null
+                onSuccess()
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,12 +117,15 @@ fun MasterPasswordScreen(
 fun MasterPasswordContent(
     isPasswordSet: Boolean,
     error: String?,
+    onPasswordCreated: () -> Unit = {},
     onVerifyPassword: (String) -> Boolean,
-    onSetPassword: (String) -> Unit
+    onSetPassword: (String) -> Boolean,
+    onForgotPassword: () -> Unit = {}
 ) {
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var isPasswordVisible by remember { mutableStateOf(false) }
+    var setupError by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         topBar = {
@@ -131,7 +160,7 @@ fun MasterPasswordContent(
 
             OutlinedTextField(
                 value = password,
-                onValueChange = { password = it },
+                onValueChange = { password = it; setupError = null },
                 label = { Text(stringResource(R.string.password)) },
                 modifier = Modifier.fillMaxWidth(),
                 visualTransformation = if (isPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -158,12 +187,21 @@ fun MasterPasswordContent(
                 Spacer(modifier = Modifier.height(16.dp))
                 OutlinedTextField(
                     value = confirmPassword,
-                    onValueChange = { confirmPassword = it },
+                    onValueChange = { confirmPassword = it; setupError = null },
                     label = { Text(stringResource(R.string.confirm_password)) },
                     modifier = Modifier.fillMaxWidth(),
                     visualTransformation = if (isPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     singleLine = true
+                )
+            }
+
+            if (setupError != null) {
+                Text(
+                    text = setupError ?: "",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.align(Alignment.Start).padding(top = 4.dp)
                 )
             }
 
@@ -174,8 +212,14 @@ fun MasterPasswordContent(
                     if (isPasswordSet) {
                         onVerifyPassword(password)
                     } else {
-                        if (password == confirmPassword && password.isNotEmpty()) {
-                            onSetPassword(password)
+                        if (password.length < 4) {
+                            setupError = "Use at least 4 characters."
+                        } else if (password != confirmPassword) {
+                            setupError = "Passwords do not match."
+                        } else if (onSetPassword(password)) {
+                            onPasswordCreated()
+                        } else {
+                            setupError = "Could not save the password securely."
                         }
                     }
                 },
@@ -183,6 +227,11 @@ fun MasterPasswordContent(
                 shape = MaterialTheme.shapes.medium
             ) {
                 Text(if (isPasswordSet) stringResource(R.string.unlock) else stringResource(R.string.set_password))
+            }
+            if (isPasswordSet) {
+                TextButton(onClick = onForgotPassword) {
+                    Text("Forgot password? Use recovery code")
+                }
             }
         }
     }
@@ -196,7 +245,7 @@ fun MasterPasswordPreview() {
             isPasswordSet = true,
             error = null,
             onVerifyPassword = { true },
-            onSetPassword = {}
+            onSetPassword = { true }
         )
     }
 }

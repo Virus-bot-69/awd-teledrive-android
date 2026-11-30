@@ -2,7 +2,13 @@ package com.awd.teledrive.data.repository
 
 import android.content.Context
 import android.util.Log
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import com.awd.teledrive.data.remote.TelegramClient
+import com.awd.teledrive.data.worker.TrashCleanupWorker
 import com.awd.teledrive.data.secure.SecureSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -10,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.drinkless.tdlib.TdApi
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,6 +39,11 @@ class SettingsRepository @Inject constructor(
     private val _cacheAgeLimit = MutableStateFlow(secureSettings.getInt(KEY_CACHE_AGE_LIMIT, DEFAULT_CACHE_AGE))
     val cacheAgeLimit = _cacheAgeLimit.asStateFlow()
 
+    private val _trashRetentionDays = MutableStateFlow(
+        secureSettings.getInt(KEY_TRASH_RETENTION_DAYS, TRASH_RETENTION_NEVER)
+    )
+    val trashRetentionDays = _trashRetentionDays.asStateFlow()
+
     private val _cacheLimitEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val cacheLimitEvent = _cacheLimitEvent.asSharedFlow()
 
@@ -44,6 +56,10 @@ class SettingsRepository @Inject constructor(
     private val _isAutoBackupEnabled = MutableStateFlow(secureSettings.getBoolean(KEY_AUTO_BACKUP, false))
     val isAutoBackupEnabled = _isAutoBackupEnabled.asStateFlow()
 
+    init {
+        if (_trashRetentionDays.value > 0) setTrashRetentionDays(_trashRetentionDays.value)
+    }
+
     fun setCacheSizeLimit(limitBytes: Long) {
         secureSettings.saveLong(KEY_CACHE_SIZE_LIMIT, limitBytes)
         _cacheSizeLimit.value = limitBytes
@@ -54,6 +70,33 @@ class SettingsRepository @Inject constructor(
         secureSettings.saveInt(KEY_CACHE_AGE_LIMIT, limitSeconds)
         _cacheAgeLimit.value = limitSeconds
         applyCacheSettings()
+    }
+
+    fun setTrashRetentionDays(days: Int) {
+        val safeDays = if (days <= 0) TRASH_RETENTION_NEVER else days.coerceAtMost(MAX_TRASH_RETENTION_DAYS)
+        secureSettings.saveInt(KEY_TRASH_RETENTION_DAYS, safeDays)
+        _trashRetentionDays.value = safeDays
+        try {
+            val workManager = WorkManager.getInstance(context)
+            if (safeDays == TRASH_RETENTION_NEVER) {
+                workManager.cancelUniqueWork(TRASH_CLEANUP_WORK_NAME)
+            } else {
+                val request = PeriodicWorkRequestBuilder<TrashCleanupWorker>(1, TimeUnit.DAYS)
+                    .setConstraints(
+                        Constraints.Builder()
+                            .setRequiredNetworkType(NetworkType.CONNECTED)
+                            .build()
+                    )
+                    .build()
+                workManager.enqueueUniquePeriodicWork(
+                    TRASH_CLEANUP_WORK_NAME,
+                    ExistingPeriodicWorkPolicy.UPDATE,
+                    request
+                )
+            }
+        } catch (e: Exception) {
+            Log.e("SettingsRepository", "Could not schedule Trash cleanup", e)
+        }
     }
 
     fun setThumbnailAutoDownloadEnabled(enabled: Boolean) {
@@ -222,6 +265,10 @@ class SettingsRepository @Inject constructor(
     companion object {
         const val KEY_CACHE_SIZE_LIMIT = "cache_size_limit"
         const val KEY_CACHE_AGE_LIMIT = "cache_age_limit"
+        const val KEY_TRASH_RETENTION_DAYS = "trash_retention_days"
+        const val TRASH_RETENTION_NEVER = -1
+        const val MAX_TRASH_RETENTION_DAYS = 3650
+        const val TRASH_CLEANUP_WORK_NAME = "my_personal_drive_trash_cleanup"
         const val KEY_THUMBNAIL_AUTO_DOWNLOAD = "thumbnail_auto_download"
         const val KEY_BACKUP_WIFI_ONLY = "backup_wifi_only"
         const val KEY_AUTO_BACKUP = "auto_backup_enabled"

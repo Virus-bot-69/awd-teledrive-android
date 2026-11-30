@@ -99,50 +99,39 @@ class TransferRepository @Inject constructor(
                 val currentSize = if (isDownload) file.local.downloadedSize else file.remote.uploadedSize
                 val progress = if (isCompleted) 1.0f else (if (totalSize > 0L) currentSize.toFloat() / totalSize.toFloat() else 0.0f)
                 
-                // Aggressive completion check for uploads: if progress is 100%, mark as COMPLETED
-                val isEffectivelyCompleted = isCompleted || (!isDownload && totalSize > 0L && currentSize >= totalSize)
-                
+                // A byte count reaching 100% is not proof that Telegram finished the upload.
+                // Wait for TDLib's explicit completion flag before releasing queued work.
                 val status = when {
-                    isEffectivelyCompleted -> Status.COMPLETED
+                    isCompleted -> Status.COMPLETED
                     isDownload && file.local.isDownloadingActive -> Status.DOWNLOADING
                     !isDownload && (file.remote.isUploadingActive || file.remote.uploadedSize > 0L) -> Status.UPLOADING
                     file.local.canBeDownloaded.not() && isDownload && !file.local.isDownloadingCompleted -> Status.FAILED
                     else -> entity.status
                 }
                 
-                val isTerminal = status == Status.COMPLETED || status == Status.FAILED || status == Status.CANCELLED
-                if (isTerminal) {
-                    synchronized(queue) {
-                        if (uniqueId.isNotEmpty()) {
-                            completionDeferreds[uniqueId]?.complete(Unit)
-                            Log.d("TransferRepo", "Completed deferred for uniqueId: $uniqueId")
-                        }
-                        completionDeferreds[entity.remoteUniqueId]?.complete(Unit)
-                        // Also try by fileId
-                        completionDeferreds[fileId.toString()]?.complete(Unit)
-                        
-                        if (activeTransferId == uniqueId || activeTransferId == entity.remoteUniqueId || activeTransferId == fileId.toString()) {
-                            activeTransferId = null
-                            Log.d("TransferRepo", "Active transfer cleared. Processing next in queue.")
-                            processQueue()
-                        }
-                    }
+                val isTerminal = isTerminalStatus(status)
 
-                    // CRITICAL FIX: If it's a completed upload, clear the localPath in drive_items
-                    // to prevent ENOENT errors (since the temp/cache file is now likely deleted)
-                    if (status == Status.COMPLETED && !isDownload && uniqueId.isNotEmpty()) {
-                        scope.launch {
-                            driveDao.updateLocalPathByUniqueId(uniqueId, null)
-                        }
-                    }
-                }
-                
-                // If ID has changed (e.g. from temp to real), perform migration
+                // Persist the terminal state before waking upload waiters. This ensures a worker
+                // cannot mistake a still-running transfer for a successful one.
                 if (uniqueId.isNotEmpty() && entity.remoteUniqueId != uniqueId) {
                     Log.d("TransferRepo", "Handover detected in init: Migrating ${entity.remoteUniqueId} -> $uniqueId")
-                    updateRemoteUniqueId(entity.remoteUniqueId, uniqueId, fileId, localPath.takeIf { it.isNotEmpty() })
+                    updateRemoteUniqueId(
+                        entity.remoteUniqueId,
+                        uniqueId,
+                        fileId,
+                        localPath.takeIf { it.isNotEmpty() }
+                    ) {
+                        transferDao.updateProgress(uniqueId, progress, status, currentSize)
+                        if (isTerminal) completeTransfer(uniqueId, entity.remoteUniqueId, fileId.toString())
+                    }
                 } else {
                     transferDao.updateProgress(entity.remoteUniqueId, progress, status, currentSize)
+                    if (isTerminal) completeTransfer(uniqueId, entity.remoteUniqueId, fileId.toString())
+                }
+
+                // Clear localPath on completed uploads to prevent ENOENT cache references.
+                if (status == Status.COMPLETED && !isDownload && uniqueId.isNotEmpty()) {
+                    driveDao.updateLocalPathByUniqueId(uniqueId, null)
                 }
             }
         }
@@ -233,9 +222,18 @@ class TransferRepository @Inject constructor(
         }
     }
 
-    fun updateRemoteUniqueId(oldId: String, newUniqueId: String, newFileId: Int, localPath: String? = null) {
-        if (oldId == newUniqueId && localPath == null) return
-        
+    fun updateRemoteUniqueId(
+        oldId: String,
+        newUniqueId: String,
+        newFileId: Int,
+        localPath: String? = null,
+        afterPersist: (suspend () -> Unit)? = null
+    ) {
+        if (oldId == newUniqueId && localPath == null) {
+            if (afterPersist != null) scope.launch { afterPersist() }
+            return
+        }
+
         // Eagerly update migration map to prevent race conditions with progress updates
         synchronized(queue) {
             if (oldId != newUniqueId) {
@@ -272,6 +270,7 @@ class TransferRepository @Inject constructor(
                 if (localPath != null) {
                     transferDao.updateLocalPath(newUniqueId, localPath)
                 }
+                afterPersist?.invoke()
             } catch (e: Exception) {
                 Log.e("TransferRepo", "Migration failed in DB: ${e.message}")
             }
@@ -333,15 +332,12 @@ class TransferRepository @Inject constructor(
                     next.block()
                 } catch (e: Exception) {
                     Log.e("TransferRepo", "Error in queued task ${next.remoteUniqueId}: ${e.message}")
-                    transferDao.updateProgress(next.remoteUniqueId, 0f, Status.FAILED, 0L)
-                    
-                    // On failure, move to next
-                    synchronized(queue) {
-                        if (activeTransferId == next.remoteUniqueId) {
-                            activeTransferId = null
-                        }
+                    try {
+                        transferDao.updateProgress(next.remoteUniqueId, 0f, Status.FAILED, 0L)
+                    } catch (persistError: Exception) {
+                        Log.e("TransferRepo", "Could not persist failure for ${next.remoteUniqueId}", persistError)
                     }
-                    processQueue()
+                    completeTransfer(next.remoteUniqueId)
                 }
             }
         }
@@ -370,6 +366,16 @@ class TransferRepository @Inject constructor(
         }
     }
 
+    /** Persists TDLib's explicit upload-complete result, then wakes upload waiters. */
+    suspend fun markUploadCompleted(remoteUniqueId: String) {
+        val targetId = synchronized(queue) { idMigrationMap[remoteUniqueId] ?: remoteUniqueId }
+        val entity = transferDao.getTransferByUniqueId(targetId)
+            ?: transferDao.getTransferByUniqueId(remoteUniqueId)
+        val persistedId = entity?.remoteUniqueId ?: targetId
+        transferDao.updateProgressFull(persistedId, 1f, Status.COMPLETED, entity?.totalSize ?: 0L)
+        completeTransfer(persistedId, remoteUniqueId)
+    }
+
     fun updateTransferManual(remoteUniqueId: String, progress: Float, status: String, throttled: Boolean = false) {
         val targetId = synchronized(queue) { idMigrationMap[remoteUniqueId] ?: remoteUniqueId }
         
@@ -390,23 +396,16 @@ class TransferRepository @Inject constructor(
         // to prevent "Database is locked" or high contention
         scope.launch {
             try {
-                if (progress >= 1.0f || status == Status.COMPLETED || status == Status.FAILED || status == Status.CANCELLED || status.startsWith("Gagal") || status.startsWith("Failed")) {
+                if (isTerminalStatus(status)) {
                     val entity = transferDao.getTransferByUniqueId(targetId)
                     if (entity != null) {
                         transferDao.updateProgressFull(targetId, progress, status, entity.totalSize)
                     } else {
                         transferDao.updateProgressOnly(targetId, progress, status)
                     }
-                    
-                    // Signal completion if anyone is waiting
-                    synchronized(queue) {
-                        completionDeferreds[targetId]?.complete(Unit)
-                        completionDeferreds[remoteUniqueId]?.complete(Unit)
-                        if (activeTransferId == targetId || activeTransferId == remoteUniqueId) {
-                            activeTransferId = null
-                            processQueue()
-                        }
-                    }
+
+                    // Only an explicit terminal status may release a waiter or start queued work.
+                    completeTransfer(targetId, remoteUniqueId)
                 } else {
                     transferDao.updateProgressOnly(targetId, progress, status)
                 }
@@ -431,22 +430,18 @@ class TransferRepository @Inject constructor(
                     queue.remove(inQueue)
                     foundInQueue = true
                 }
-                completionDeferreds[uniqueId]?.complete(Unit)
             }
 
             if (foundInQueue) {
                 transferDao.updateProgress(uniqueId, 0f, Status.CANCELLED, 0L)
+                completeTransfer(uniqueId)
                 return@launch
             }
 
             val entity = transferDao.getTransferByUniqueId(uniqueId) ?: return@launch
             telegramClient.send(org.drinkless.tdlib.TdApi.CancelDownloadFile(entity.fileId, true))
             transferDao.updateProgress(uniqueId, entity.progress, Status.CANCELLED, entity.downloadedSize)
-            
-            if (activeTransferId == uniqueId) {
-                activeTransferId = null
-                processQueue()
-            }
+            completeTransfer(uniqueId)
         }
     }
 
@@ -456,35 +451,102 @@ class TransferRepository @Inject constructor(
         }
     }
 
-    suspend fun waitForCompletion(remoteUniqueId: String) {
-        // Resolve final ID in case of migration
-        val finalId = synchronized(queue) { idMigrationMap[remoteUniqueId] ?: remoteUniqueId }
-        
-        // Check current status first to avoid waiting for already completed transfers
-        val currentTransfers = transfers.value
-        val currentTransfer = currentTransfers[finalId]
-        if (currentTransfer != null) {
-            val status = currentTransfer.status
-            if (status == Status.COMPLETED || status == Status.FAILED || status == Status.CANCELLED || status.startsWith("Failed")) {
-                Log.d("TransferRepo", "waitForCompletion: $finalId already in terminal state: $status")
-                return
+    private fun isTerminalStatus(status: String): Boolean {
+        val normalized = status.trim().lowercase(java.util.Locale.ROOT)
+        return normalized == Status.COMPLETED.lowercase(java.util.Locale.ROOT) ||
+            normalized == Status.FAILED.lowercase(java.util.Locale.ROOT) ||
+            normalized == Status.CANCELLED.lowercase(java.util.Locale.ROOT) ||
+            normalized.startsWith("failed") || normalized.startsWith("gagal")
+    }
+
+    /** Called only after a terminal status has been persisted. */
+    private fun completeTransfer(vararg ids: String) {
+        synchronized(queue) {
+            val relatedIds = ids.filter { it.isNotBlank() }.toMutableSet()
+            var expanded: Boolean
+            do {
+                expanded = false
+                idMigrationMap.forEach { (oldId, newId) ->
+                    if (oldId in relatedIds && relatedIds.add(newId)) expanded = true
+                    if (newId in relatedIds && relatedIds.add(oldId)) expanded = true
+                }
+            } while (expanded)
+
+            relatedIds.forEach { id -> completionDeferreds[id]?.complete(Unit) }
+            if (activeTransferId?.let { it in relatedIds } == true) {
+                activeTransferId = null
+                processQueue()
+            }
+        }
+    }
+
+    suspend fun waitForCompletion(
+        remoteUniqueId: String,
+        onProgress: suspend (Float) -> Unit = {}
+    ): String {
+        fun currentTargetId(): String = synchronized(queue) {
+            idMigrationMap[remoteUniqueId] ?: remoteUniqueId
+        }
+
+        suspend fun currentStatus(): String? {
+            val targetId = currentTargetId()
+            return transferDao.getTransferByUniqueId(targetId)?.status
+                ?: transferDao.getTransferByUniqueId(remoteUniqueId)?.status
+                ?: transfers.value[targetId]?.status
+                ?: transfers.value[remoteUniqueId]?.status
+        }
+
+        currentStatus()?.takeIf(::isTerminalStatus)?.let { return it }
+
+        val deferred = synchronized(queue) {
+            val targetId = idMigrationMap[remoteUniqueId] ?: remoteUniqueId
+            completionDeferreds.getOrPut(targetId) {
+                Log.d("TransferRepo", "waitForCompletion: Creating deferred for $targetId")
+                CompletableDeferred()
             }
         }
 
-        val deferred = synchronized(queue) {
-            // Re-check migration inside lock to be safe
-            val targetId = idMigrationMap[remoteUniqueId] ?: remoteUniqueId
-            completionDeferreds.getOrPut(targetId) { 
-                Log.d("TransferRepo", "waitForCompletion: Creating new deferred for $targetId")
-                CompletableDeferred() 
+        // Re-check after registering the deferred, closing the race where TDLib completes
+        // between the first status read and waiter registration.
+        currentStatus()?.takeIf(::isTerminalStatus)?.let {
+            deferred.complete(Unit)
+            return it
+        }
+
+        var lastReportedProgress = -1f
+        var lastProgressAt = 0L
+        val progressJob = scope.launch {
+            transfers.collect { transferMap ->
+                val targetId = currentTargetId()
+                val transfer = transferMap[targetId] ?: transferMap[remoteUniqueId]
+                if (transfer != null) {
+                    val now = System.currentTimeMillis()
+                    val shouldReport = lastReportedProgress < 0f ||
+                        kotlin.math.abs(transfer.progress - lastReportedProgress) >= 0.01f ||
+                        now - lastProgressAt >= 500L || isTerminalStatus(transfer.status)
+                    if (shouldReport) {
+                        lastReportedProgress = transfer.progress
+                        lastProgressAt = now
+                        runCatching { onProgress(transfer.progress.coerceIn(0f, 1f)) }
+                    }
+                }
             }
         }
-        deferred.await()
+
+        try {
+            deferred.await()
+        } finally {
+            progressJob.cancel()
+        }
+
+        val finalId = currentTargetId()
+        val finalStatus = currentStatus() ?: Status.FAILED
         synchronized(queue) {
             completionDeferreds.remove(finalId)
-            val originalId = idMigrationMap.filterValues { it == finalId }.keys.firstOrNull()
-            if (originalId != null) idMigrationMap.remove(originalId)
-            Log.d("TransferRepo", "waitForCompletion: $finalId finished waiting.")
+            completionDeferreds.remove(remoteUniqueId)
+            idMigrationMap.entries.removeAll { it.key == remoteUniqueId || it.value == finalId }
+            Log.d("TransferRepo", "waitForCompletion: $finalId finished with $finalStatus.")
         }
+        return finalStatus
     }
 }
