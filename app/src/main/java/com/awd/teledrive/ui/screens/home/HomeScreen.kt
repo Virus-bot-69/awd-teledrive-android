@@ -1886,21 +1886,3 @@ private fun formatSize(size: Long): String {
     val digitGroups = (log10(size.toDouble()) / log10(1024.0)).toInt()
     return String.format(Locale.getDefault(), "%.1f %s", size / 1024.0.pow(digitGroups.toDouble()), units[digitGroups])
 }
-ge/") -> Icons.Default.Image to Color(0xFF4CAF50)
-            file.mimeType.startsWith("video/") -> Icons.Default.VideoFile to Color(0xFFE91E63)
-            file.mimeType.startsWith("audio/") -> Icons.Default.AudioFile to Color(0xFFFF9800)
-            file.mimeType == "application/pdf" -> Icons.Default.PictureAsPdf to Color(0xFFF44336)
-            file.mimeType.contains("zip") || file.mimeType.contains("rar") || file.mimeType.contains("7z") -> Icons.Default.FolderZip to Color(0xFF9C27B0)
-            file.mimeType.contains("text/") -> Icons.AutoMirrored.Filled.Article to Color(0xFF607D8B)
-            file.mimeType.contains("android.package-archive") -> Icons.Default.Android to Color(0xFF3DDC84)
-            else -> Icons.AutoMirrored.Filled.InsertDriveFile to MaterialTheme.colorScheme.onSurfaceVariant
-        }
-    }
-}
-
-private fun formatSize(size: Long): String {
-    if (size <= 0) return "0 B"
-    val units = arrayOf("B", "KB", "MB", "GB", "TB")
-    val digitGroups = (log10(size.toDouble()) / log10(1024.0)).toInt()
-    return String.format(Locale.getDefault(), "%.1f %s", size / 1024.0.pow(digitGroups.toDouble()), units[digitGroups])
-}
